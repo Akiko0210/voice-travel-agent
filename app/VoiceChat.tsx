@@ -17,45 +17,20 @@ import { ConnectionState } from '@vocalbridgeai/sdk';
 // Demo Mode for layout/demo-video purposes.
 // ---------------------------------------------------------------------------
 
-type ComponentStatus = 'pending' | 'booked' | 'declined';
-
-interface FlightLeg {
-  from: string;
-  to: string;
-  from_lat?: number;
-  from_lng?: number;
-  to_lat?: number;
-  to_lng?: number;
-}
-
-interface ComponentInfo {
-  status: ComponentStatus;
-  price?: number;
-  label?: string;
-  legs?: FlightLeg[];
-}
-
-interface TripState {
-  cap: number | null;
-  spent: number | null;
-  flight: ComponentInfo;
-  transport: ComponentInfo;
-  lodging: ComponentInfo;
-  dining: ComponentInfo;
-  tradeoffs: number; // 0–3 tolerance trade-offs negotiated
-}
-
-const PENDING: ComponentInfo = { status: 'pending' };
-
-const EMPTY_TRIP: TripState = {
-  cap: null,
-  spent: null,
-  flight: PENDING,
-  transport: PENDING,
-  lodging: PENDING,
-  dining: PENDING,
-  tradeoffs: 0,
-};
+import {
+  type ComponentInfo,
+  type ComponentStatus,
+  type FlightLeg,
+  type Itinerary,
+  type Phase,
+  type TripState,
+  EMPTY_TRIP,
+  formatMoney,
+  isPhase,
+  legsToRouteData,
+  normalizeComponent,
+  normalizeItinerary,
+} from './lib/trip';
 
 const DEMO_TRIP: TripState = {
   cap: 600,
@@ -74,21 +49,6 @@ const DEMO_TRIP: TripState = {
   dining: { status: 'booked', price: 45, label: "Katz's Delicatessen" },
   tradeoffs: 3,
 };
-
-// The agent may send a component as a bare status string (early prompt
-// versions) or as a detail object — normalize either into ComponentInfo.
-function normalizeComponent(
-  prev: ComponentInfo,
-  incoming: unknown
-): ComponentInfo {
-  if (typeof incoming === 'string') {
-    return { ...prev, status: incoming as ComponentStatus };
-  }
-  if (incoming && typeof incoming === 'object') {
-    return { ...prev, ...(incoming as Partial<ComponentInfo>) };
-  }
-  return prev;
-}
 
 // Fire-and-forget event logger → /api/log → logs/conversation-<date>.ndjson.
 // Never blocks or breaks the call if logging fails.
@@ -153,6 +113,10 @@ function VoiceAgentScreen() {
   const preDemo = useRef<{ trip: TripState; busyLabel: string | null } | null>(
     null
   );
+  // Which planning phase the agent is in — drives the center-stage visual.
+  const [phase, setPhase] = useState<Phase>('flight');
+  // Final concrete plan, sent by the agent after payment succeeds.
+  const [itinerary, setItinerary] = useState<Itinerary | null>(null);
 
   useEffect(() => {
     try {
@@ -209,7 +173,9 @@ function VoiceAgentScreen() {
     const handler = ({ action, payload }: { action: string; payload: unknown }) =>
       logEvent(sessionRef.current, 'agent_action', { action, payload });
     client.on('agentAction', handler);
-    return () => client.off('agentAction', handler);
+    return () => {
+      client.off('agentAction', handler);
+    };
   }, [client]);
 
   const isConnected = state === ConnectionState.Connected;
@@ -272,6 +238,50 @@ function VoiceAgentScreen() {
       }
     );
   }, [onAction]);
+
+  // Agent announces which planning phase it's entering.
+  useEffect(() => {
+    return onAction('phase', (p: { phase?: unknown }) => {
+      if (isPhase(p?.phase)) setPhase(p.phase);
+    });
+  }, [onAction]);
+
+  // Final concrete activity list, after payment.
+  useEffect(() => {
+    return onAction('itinerary', (p: unknown) => {
+      const parsed = normalizeItinerary(p);
+      if (parsed) setItinerary(parsed);
+    });
+  }, [onAction]);
+
+  // Demo helper: keys 1–4 switch the center-stage phase, key 5 shows a
+  // sample itinerary. Active only while Demo Mode is on.
+  useEffect(() => {
+    if (!demoMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      const map: Record<string, Phase> = {
+        '1': 'flight',
+        '2': 'transport',
+        '3': 'lodging',
+        '4': 'dining',
+      };
+      if (map[e.key]) setPhase(map[e.key]);
+      if (e.key === '5') {
+        setItinerary({
+          items: [
+            { title: 'United SJC → EWR', detail: 'Jul 21, 7:00 AM · carry-on included', price: 254.2 },
+            { title: '7-Day MetroCard', detail: 'Airport → Battery Park ferry', price: 34 },
+            { title: 'Statue of Liberty', detail: 'Ferry from Battery Park — book at the dock' },
+            { title: "Katz's Delicatessen", detail: 'The one “worth it” meal', price: 45 },
+          ],
+          total: 333.2,
+        });
+      }
+      if (e.key === '0') setItinerary(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [demoMode]);
 
   const toggleDemo = () => {
     setDemoMode((d) => {
@@ -380,8 +390,51 @@ function VoiceAgentScreen() {
       <div className="waiting-veil" aria-hidden />
       <div className="flash-veil" aria-hidden />
 
-      {/* Rotating particle globe; flight legs draw as arcs once booked */}
-      <Globe legs={trip.flight.legs} />
+      {/* Center stage: interactive earth during flight phase, themed icons
+          for the other phases. The map stays mounted so its state survives. */}
+      <div className={`stage ${phase === 'flight' ? '' : 'stage-hidden'}`}>
+        <Globe legs={trip.flight.legs} />
+      </div>
+      {phase !== 'flight' && <PhaseStage phase={phase} />}
+
+      {/* Final concrete plan, shown once the agent sends it after payment */}
+      {itinerary && (
+        <div className="form-overlay">
+          <div className="card itinerary-card">
+            <button
+              className="itinerary-close"
+              onClick={() => setItinerary(null)}
+              aria-label="Close itinerary"
+            >
+              ✕
+            </button>
+            <h2>Your Trip, Locked In</h2>
+            <ol className="itinerary-list">
+              {itinerary.items.map((item, i) => (
+                <li key={i}>
+                  <div className="itinerary-line">
+                    <strong>{item.title}</strong>
+                    {item.price != null && (
+                      <span className="row-value price">
+                        ${formatMoney(item.price)}
+                      </span>
+                    )}
+                  </div>
+                  {item.detail && <small>{item.detail}</small>}
+                </li>
+              ))}
+            </ol>
+            {itinerary.total != null && (
+              <div className="itinerary-total">
+                <span>Total paid</span>
+                <span className="row-value accent">
+                  ${formatMoney(itinerary.total)}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Top-center identity pill */}
       <header className="brand">
@@ -718,10 +771,6 @@ function Status({ s }: { s: ComponentStatus }) {
   return <span className="chip">--</span>;
 }
 
-function formatMoney(n: number): string {
-  return Number.isInteger(n) ? String(n) : n.toFixed(2);
-}
-
 function money(n: number | null): string {
   return n == null ? '--' : `$${n}`;
 }
@@ -735,7 +784,7 @@ function ConversationPanel({
   listening,
   connected,
 }: {
-  transcript: { role: string; text: string }[];
+  transcript: readonly { role: string; text: string }[];
   listening: boolean;
   connected: boolean;
 }) {
@@ -787,86 +836,6 @@ function ConversationPanel({
 // great-circle routes with airport markers; idle globes slowly rotate.
 // ---------------------------------------------------------------------------
 
-function legsToRouteData(legs: FlightLeg[]) {
-  const routes: GeoJSON.Feature[] = [];
-  const airports: GeoJSON.Feature[] = [];
-  for (const leg of legs) {
-    if (leg.from_lat == null || leg.to_lat == null) continue;
-    const from: [number, number] = [leg.from_lng ?? 0, leg.from_lat];
-    const to: [number, number] = [leg.to_lng ?? 0, leg.to_lat];
-    routes.push({
-      type: 'Feature',
-      properties: {},
-      geometry: { type: 'LineString', coordinates: greatCircle(from, to) },
-    });
-    airports.push(
-      {
-        type: 'Feature',
-        properties: { destination: false },
-        geometry: { type: 'Point', coordinates: from },
-      },
-      {
-        type: 'Feature',
-        properties: { destination: true },
-        geometry: { type: 'Point', coordinates: to },
-      }
-    );
-  }
-  return {
-    routes: { type: 'FeatureCollection' as const, features: routes },
-    airports: { type: 'FeatureCollection' as const, features: airports },
-  };
-}
-
-// Spherical interpolation between two lng/lat points, longitudes unwrapped so
-// date-line-crossing routes stay continuous (per the MapLibre reference impl).
-function greatCircle(
-  a: [number, number],
-  b: [number, number],
-  steps = 128
-): [number, number][] {
-  const toVec = ([lng, lat]: [number, number]) => {
-    const la = (lat * Math.PI) / 180;
-    const lo = (lng * Math.PI) / 180;
-    return [
-      Math.cos(la) * Math.cos(lo),
-      Math.cos(la) * Math.sin(lo),
-      Math.sin(la),
-    ];
-  };
-  const A = toVec(a);
-  const B = toVec(b);
-  const dot = Math.max(-1, Math.min(1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2]));
-  const om = Math.acos(dot);
-  const so = Math.sin(om);
-  const out: [number, number][] = [];
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    let x, y, z;
-    if (so < 1e-7) {
-      x = A[0] + (B[0] - A[0]) * t;
-      y = A[1] + (B[1] - A[1]) * t;
-      z = A[2] + (B[2] - A[2]) * t;
-    } else {
-      const s1 = Math.sin((1 - t) * om) / so;
-      const s2 = Math.sin(t * om) / so;
-      x = s1 * A[0] + s2 * B[0];
-      y = s1 * A[1] + s2 * B[1];
-      z = s1 * A[2] + s2 * B[2];
-    }
-    const m = Math.hypot(x, y, z) || 1;
-    let lng = (Math.atan2(y / m, x / m) * 180) / Math.PI;
-    const lat = (Math.asin(Math.max(-1, Math.min(1, z / m))) * 180) / Math.PI;
-    if (out.length) {
-      const prev = out[out.length - 1][0];
-      while (lng - prev > 180) lng -= 360;
-      while (lng - prev < -180) lng += 360;
-    }
-    out.push([lng, lat]);
-  }
-  return out;
-}
-
 function Globe({ legs }: { legs?: FlightLeg[] }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -882,11 +851,19 @@ function Globe({ legs }: { legs?: FlightLeg[] }) {
       style: 'https://demotiles.maplibre.org/style.json',
       center: [-40, 25],
       zoom: 1.15,
-      interactive: false,
+      interactive: true,
       attributionControl: false,
-      antialias: true,
     });
     mapRef.current = map;
+
+    // User interaction pauses the idle spin; it resumes after 8s of quiet.
+    let lastTouch = 0;
+    const markInteract = () => {
+      lastTouch = Date.now();
+    };
+    container.addEventListener('pointerdown', markInteract);
+    container.addEventListener('wheel', markInteract, { passive: true });
+    const interactedRecently = () => Date.now() - lastTouch < 8000;
 
     map.on('style.load', () => {
       map.setProjection({ type: 'globe' });
@@ -969,10 +946,15 @@ function Globe({ legs }: { legs?: FlightLeg[] }) {
       readyRef.current = true;
     });
 
-    // Idle rotation — pauses once a route is being framed
+    // Idle rotation — pauses while a route is framed or the user is driving
     let raf = 0;
     const spin = () => {
-      if (spinRef.current && readyRef.current && !map.isMoving()) {
+      if (
+        spinRef.current &&
+        readyRef.current &&
+        !map.isMoving() &&
+        !interactedRecently()
+      ) {
         const c = map.getCenter();
         map.jumpTo({ center: [c.lng + 0.04, c.lat] });
       }
@@ -982,6 +964,8 @@ function Globe({ legs }: { legs?: FlightLeg[] }) {
 
     return () => {
       cancelAnimationFrame(raf);
+      container.removeEventListener('pointerdown', markInteract);
+      container.removeEventListener('wheel', markInteract);
       map.remove();
       mapRef.current = null;
       readyRef.current = false;
@@ -1028,6 +1012,68 @@ function Globe({ legs }: { legs?: FlightLeg[] }) {
   return (
     <div className="globe-wrap" aria-hidden>
       <div ref={containerRef} className="globe-canvas" />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Non-flight phase visuals: large line-art icons in the app palette with a
+// soft glow, one per booking phase (car / building / restaurant).
+// ---------------------------------------------------------------------------
+
+const PHASE_META: Record<
+  Exclude<Phase, 'flight'>,
+  { caption: string; art: React.ReactNode }
+> = {
+  transport: {
+    caption: 'Getting you around',
+    art: (
+      <svg viewBox="0 0 120 120" className="stage-art">
+        <path d="M18 72 L24 52 Q26 46 33 46 L83 46 Q89 46 92 52 L100 68" />
+        <path d="M12 72 Q10 84 20 86 L100 86 Q110 84 108 72 L100 68 L20 68 Z" />
+        <circle cx="34" cy="88" r="9" />
+        <circle cx="86" cy="88" r="9" />
+        <path d="M58 46 L58 68" className="accent" />
+        <path d="M24 78 L36 78" className="accent" />
+        <path d="M84 78 L96 78" className="accent" />
+      </svg>
+    ),
+  },
+  lodging: {
+    caption: 'Finding your stay',
+    art: (
+      <svg viewBox="0 0 120 120" className="stage-art">
+        <path d="M28 100 L28 30 Q28 24 34 24 L74 24 Q80 24 80 30 L80 100" />
+        <path d="M80 54 L96 54 Q102 54 102 60 L102 100" />
+        <path d="M16 100 L112 100" />
+        <path d="M40 38 L50 38 M58 38 L68 38 M40 52 L50 52 M58 52 L68 52 M40 66 L50 66 M58 66 L68 66" className="accent" />
+        <path d="M88 66 L94 66 M88 80 L94 80" className="accent" />
+        <path d="M48 100 L48 84 Q48 82 50 82 L58 82 Q60 82 60 84 L60 100" />
+      </svg>
+    ),
+  },
+  dining: {
+    caption: 'Booking the food',
+    art: (
+      <svg viewBox="0 0 120 120" className="stage-art">
+        <path d="M38 22 L38 50 Q38 58 30 58 Q22 58 22 50 L22 22" />
+        <path d="M30 22 L30 98" />
+        <path d="M84 22 Q72 26 72 46 Q72 62 84 62 L84 98" />
+        <path d="M84 22 L84 62" className="accent" />
+        <circle cx="57" cy="74" r="5" className="accent" />
+      </svg>
+    ),
+  },
+};
+
+function PhaseStage({ phase }: { phase: Exclude<Phase, 'flight'> }) {
+  const meta = PHASE_META[phase];
+  return (
+    <div className="stage phase-stage" aria-hidden>
+      <div className="stage-inner">
+        {meta.art}
+        <p className="stage-caption">{meta.caption}</p>
+      </div>
     </div>
   );
 }

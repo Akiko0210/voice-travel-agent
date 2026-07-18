@@ -55,7 +55,7 @@ body {
     radial-gradient(1100px 520px at 50% 118%, rgba(251, 191, 36, 0.28), transparent 62%),
     radial-gradient(850px 400px at 80% -8%, rgba(245, 158, 11, 0.16), transparent 60%),
     linear-gradient(180deg, rgba(120, 82, 8, 0.10), rgba(146, 95, 10, 0.16));
-  z-index: 1;
+  z-index: 2;
 }
 
 .screen.busy .busy-veil {
@@ -73,7 +73,7 @@ body {
     radial-gradient(1100px 520px at 50% 118%, rgba(139, 92, 246, 0.26), transparent 62%),
     radial-gradient(850px 400px at 80% -8%, rgba(129, 140, 248, 0.15), transparent 60%),
     linear-gradient(180deg, rgba(76, 58, 130, 0.10), rgba(88, 65, 150, 0.16));
-  z-index: 1;
+  z-index: 2;
 }
 
 .screen.waiting .waiting-veil {
@@ -89,7 +89,7 @@ body {
   background:
     radial-gradient(1100px 520px at 50% 118%, rgba(248, 113, 113, 0.30), transparent 62%),
     radial-gradient(850px 400px at 80% -8%, rgba(244, 63, 94, 0.16), transparent 60%);
-  z-index: 1;
+  z-index: 2;
 }
 
 .screen.flash .flash-veil {
@@ -226,6 +226,69 @@ body {
 
 .detail-form input[type='date'] {
   color-scheme: dark;
+}
+
+/* ---------- final itinerary ---------- */
+
+.itinerary-card {
+  position: relative;
+  pointer-events: auto;
+  width: min(420px, 92vw);
+  max-height: 100%;
+  overflow-y: auto;
+  border-color: rgba(52, 211, 153, 0.35);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+.itinerary-card h2 {
+  color: var(--green);
+  margin-bottom: 12px;
+}
+
+.itinerary-close {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.itinerary-list {
+  margin: 0;
+  padding: 0 0 0 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.itinerary-list li::marker {
+  color: var(--green);
+  font-weight: 700;
+}
+
+.itinerary-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.itinerary-list small {
+  display: block;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+.itinerary-total {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.15);
+  font-weight: 700;
 }
 
 /* ---------- saved traveler profile ---------- */
@@ -371,21 +434,83 @@ body {
   border-top-color: #003087;
 }
 
-/* ---------- center globe ---------- */
+/* ---------- center stage (globe / phase art) ---------- */
+
+.stage {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  transition: opacity 0.5s ease;
+}
+
+.stage-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
 
 .globe-wrap {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
-  z-index: 1;
   pointer-events: none;
 }
 
+/* Full-bleed earth: it sits behind every panel, including the brand pill */
 .globe-canvas {
-  width: min(80vmin, 760px);
-  height: min(80vmin, 760px);
+  width: 100%;
+  height: 100%;
   opacity: 0.95;
+  pointer-events: auto;
+}
+
+.phase-stage {
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.stage-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  animation: stage-float 5s ease-in-out infinite;
+}
+
+.stage-art {
+  width: min(46vmin, 420px);
+  height: min(46vmin, 420px);
+  fill: none;
+  stroke: #60a5fa;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.9;
+  filter: drop-shadow(0 0 18px rgba(96, 165, 250, 0.35));
+}
+
+.stage-art .accent {
+  stroke: var(--green);
+  filter: drop-shadow(0 0 10px rgba(52, 211, 153, 0.5));
+}
+
+.stage-art circle.accent {
+  fill: rgba(52, 211, 153, 0.25);
+}
+
+.stage-caption {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 0.95rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+@keyframes stage-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-14px); }
 }
 
 /* MapLibre chrome we don't want in a display-only globe */
